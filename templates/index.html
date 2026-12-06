@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI Elderly Care Companion</title>
+  <style>
+    * { box-sizing: border-box; font-family: "Segoe UI", system-ui, sans-serif; }
+    body { margin: 0; background: #f4f6fa; color: #1e293b; min-height: 100dvh; display: flex; flex-direction: column; }
+    header { background: #1b365d; color: #fff; padding: 14px 20px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; }
+    header h1 { margin: 0; font-size: clamp(18px, 2.5vw, 22px); }
+    header small { color: #fdba74; display: block; font-size: 12px; }
+    .status-pill { font-size: 13px; background: rgba(255, 255, 255, 0.14); padding: 6px 12px; border-radius: 999px; }
+    main { flex: 1; width: 100%; max-width: 860px; margin: 0 auto; padding: 16px; display: flex; }
+    .card { flex: 1; background: #fff; border: 1px solid #cbd5e1; border-radius: 12px; padding: 16px; display: flex; flex-direction: column; gap: 12px; min-height: 0; }
+    .toolbar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; }
+    .toolbar label { font-weight: 600; font-size: 14px; }
+    .voice-note { font-size: 13px; color: #475569; margin: 0; }
+    .chat-box { flex: 1; min-height: 260px; max-height: 58dvh; overflow-y: auto; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+    .msg { max-width: 80%; padding: 10px 14px; border-radius: 12px; font-size: 15px; line-height: 1.45; word-wrap: break-word; }
+    .msg.human { align-self: flex-end; background: #dbeafe; }
+    .msg.ai { align-self: flex-start; background: #fff7ed; border: 1px solid #fed7aa; }
+    .msg span { display: block; font-size: 11px; color: #64748b; margin-top: 4px; }
+    audio { width: 100%; height: 40px; }
+    .composer { display: flex; gap: 8px; }
+    input, select { padding: 10px 12px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 15px; min-height: 44px; }
+    #msgInput { flex: 1; min-width: 0; }
+    button { padding: 10px 18px; min-height: 44px; border: none; border-radius: 8px; background: #c55a11; color: #fff; font-size: 15px; font-weight: 600; cursor: pointer; white-space: nowrap; }
+    button:disabled { opacity: 0.6; cursor: not-allowed; }
+    @media (max-width: 600px) {
+      main { padding: 10px; }
+      .card { padding: 12px; }
+      .msg { max-width: 92%; font-size: 14px; }
+      .composer { flex-direction: column; }
+      button, select { width: 100%; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>AI Elderly Care Companion</h1>
+      <small>See. Talk. Assist. Care. | LangChain + Gemini + SQLite + Sarvam Streaming</small>
+    </div>
+    <div id="statusText" class="status-pill">Checking status...</div>
+  </header>
+
+  <main>
+    <div class="card">
+      <div class="toolbar">
+        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+          <label for="langSelect">Language:</label>
+          <select id="langSelect">
+            <option value="en-IN" {% if default_language == "en-IN" %}selected{% endif %}>English (en-IN)</option>
+            <option value="hi-IN" {% if default_language == "hi-IN" %}selected{% endif %}>Hindi (hi-IN)</option>
+            <option value="mr-IN" {% if default_language == "mr-IN" %}selected{% endif %}>Marathi (mr-IN)</option>
+            <option value="ta-IN" {% if default_language == "ta-IN" %}selected{% endif %}>Tamil (ta-IN)</option>
+            <option value="te-IN" {% if default_language == "te-IN" %}selected{% endif %}>Telugu (te-IN)</option>
+            <option value="bn-IN" {% if default_language == "bn-IN" %}selected{% endif %}>Bengali (bn-IN)</option>
+            <option value="gu-IN" {% if default_language == "gu-IN" %}selected{% endif %}>Gujarati (gu-IN)</option>
+            <option value="kn-IN" {% if default_language == "kn-IN" %}selected{% endif %}>Kannada (kn-IN)</option>
+          </select>
+        </div>
+        <p id="voiceNote" class="voice-note">Ready</p>
+      </div>
+
+      <div id="chatBox" class="chat-box"></div>
+      <audio id="audioPlayer" controls preload="none"></audio>
+
+      <div class="composer">
+        <input id="msgInput" type="text" placeholder="Type your message here..." />
+        <button id="sendBtn" onclick="sendMessage()">Send & Stream Voice</button>
+      </div>
+    </div>
+  </main>
+
+  <script>
+    const urlSession = new URLSearchParams(window.location.search).get("session_id");
+    const SESSION_ID = urlSession || localStorage.getItem("active_session_id") || "default_session";
+    localStorage.setItem("active_session_id", SESSION_ID);
+
+    const player = document.getElementById("audioPlayer");
+    const note = document.getElementById("voiceNote");
+
+    player.addEventListener("playing", () => { note.textContent = "Streaming voice reply..."; });
+    player.addEventListener("ended", () => { note.textContent = "Ready"; });
+    player.addEventListener("error", () => { note.textContent = "Voice stream unavailable (check server SARVAM_API_KEY)."; });
+
+    async function refreshStatus() {
+      const r = await fetch("/api/health");
+      const d = await r.json();
+      document.getElementById("statusText").textContent =
+        `Gemini: ${d.gemini_ready ? "OK" : "No Key"} | Sarvam: ${d.sarvam_ready ? "OK" : "No Key"}`;
+    }
+
+    async function loadMessages() {
+      const r = await fetch(`/api/history/${encodeURIComponent(SESSION_ID)}`);
+      if (!r.ok) return;
+      const d = await r.json();
+      const box = document.getElementById("chatBox");
+      box.innerHTML = "";
+      for (const m of d.messages) {
+        appendMessage(m.role, m.content);
+      }
+    }
+
+    function appendMessage(role, text) {
+      const box = document.getElementById("chatBox");
+      const div = document.createElement("div");
+      div.className = `msg ${role}`;
+      div.textContent = text;
+      const meta = document.createElement("span");
+      meta.textContent = role === "human" ? "You" : "Companion";
+      div.appendChild(meta);
+      box.appendChild(div);
+      box.scrollTop = box.scrollHeight;
+    }
+
+    async function sendMessage() {
+      const input = document.getElementById("msgInput");
+      const sendBtn = document.getElementById("sendBtn");
+      const text = input.value.trim();
+      if (!text) return;
+
+      input.value = "";
+      input.disabled = true;
+      sendBtn.disabled = true;
+      note.textContent = "Thinking...";
+      appendMessage("human", text);
+
+      try {
+        const lang = document.getElementById("langSelect").value;
+        const res = await fetch("/api/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ message: text, session_id: SESSION_ID, language: lang })
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          appendMessage("ai", data.detail || "Unable to get a reply.");
+          note.textContent = "Error getting reply";
+          return;
+        }
+
+        if (data.reply) {
+          appendMessage("ai", data.reply);
+          const params = new URLSearchParams({ text: data.reply, language: lang });
+          player.src = `/api/tts/stream?${params.toString()}`;
+          note.textContent = "Connecting voice stream...";
+          player.play().catch(() => {
+            note.textContent = "Press play to hear voice reply.";
+          });
+        }
+      } finally {
+        input.disabled = false;
+        sendBtn.disabled = false;
+        input.focus();
+      }
+    }
+
+    document.getElementById("msgInput").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") sendMessage();
+    });
+
+    refreshStatus();
+    loadMessages();
+  </script>
+</body>
+</html>

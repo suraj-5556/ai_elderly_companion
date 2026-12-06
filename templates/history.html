@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Short-Term Memory & Chats — AI Elderly Care Companion</title>
+  <style>
+    * { box-sizing: border-box; font-family: "Segoe UI", system-ui, sans-serif; }
+    body { margin: 0; background: #f4f6fa; color: #1e293b; min-height: 100dvh; display: flex; flex-direction: column; }
+    header { background: #1b365d; color: #fff; padding: 14px 20px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; }
+    header h1 { margin: 0; font-size: clamp(18px, 2.5vw, 22px); }
+    header small { color: #fdba74; display: block; font-size: 12px; }
+    main { flex: 1; width: 100%; max-width: 1040px; margin: 0 auto; padding: 16px; display: grid; grid-template-columns: 320px 1fr; gap: 16px; }
+    .card { background: #fff; border: 1px solid #cbd5e1; border-radius: 12px; padding: 16px; display: flex; flex-direction: column; gap: 12px; min-height: 0; }
+    .new-row { display: flex; gap: 8px; }
+    input { flex: 1; min-width: 0; padding: 10px 12px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 14px; min-height: 42px; }
+    button, .link-btn { padding: 10px 14px; min-height: 42px; border: none; border-radius: 8px; background: #c55a11; color: #fff; font-size: 14px; font-weight: 600; cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; justify-content: center; }
+    button.blue, .link-btn.blue { background: #1b365d; }
+    button.gray { background: #64748b; }
+    .session-list { display: flex; flex-direction: column; gap: 8px; overflow-y: auto; max-height: 62dvh; }
+    .session-item { text-align: left; background: #f8fafc; color: #1e293b; border: 1px solid #e2e8f0; padding: 10px 12px; border-radius: 10px; display: flex; flex-direction: column; align-items: stretch; gap: 4px; font-weight: 500; }
+    .session-item.active { border-color: #c55a11; background: #fff7ed; }
+    .session-meta { font-size: 12px; color: #64748b; }
+    .session-preview { font-size: 13px; color: #334155; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .toolbar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; }
+    .actions { display: flex; gap: 8px; flex-wrap: wrap; }
+    .chat-box { flex: 1; min-height: 280px; max-height: 64dvh; overflow-y: auto; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+    .msg { max-width: 85%; padding: 10px 14px; border-radius: 12px; font-size: 14px; line-height: 1.45; }
+    .msg.human { align-self: flex-end; background: #dbeafe; }
+    .msg.ai { align-self: flex-start; background: #fff7ed; border: 1px solid #fed7aa; }
+    .msg span { display: block; font-size: 11px; color: #64748b; margin-top: 4px; }
+    .empty { color: #64748b; font-size: 14px; margin: 12px 0; }
+    @media (max-width: 760px) {
+      main { grid-template-columns: 1fr; padding: 10px; }
+      .session-list { max-height: 36dvh; }
+      .actions, .new-row { width: 100%; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>Short-Term Memory & Chat History</h1>
+      <small>LangGraph SQLite Checkpointer (Auto-summarizes at 80% context window)</small>
+    </div>
+    <a id="openChatLink" class="link-btn" href="/">Back to Active Chat</a>
+  </header>
+
+  <main>
+    <section class="card">
+      <div class="new-row">
+        <input id="newSessionInput" type="text" placeholder="New chat name (optional)" />
+        <button class="blue" onclick="startNewChat()">New Chat</button>
+      </div>
+      <div id="sessionList" class="session-list"></div>
+    </section>
+
+    <section class="card">
+      <div class="toolbar">
+        <div>
+          <strong id="selectedTitle">Select a chat</strong>
+          <div id="selectedMeta" class="session-meta"></div>
+        </div>
+        <div class="actions">
+          <button onclick="switchToSelected()">Switch & Open Chat</button>
+          <button class="gray" onclick="clearSelected()">Clear Memory</button>
+        </div>
+      </div>
+      <div id="memoryBox" class="chat-box"></div>
+    </section>
+  </main>
+
+  <script>
+    let activeSession = localStorage.getItem("active_session_id") || "default_session";
+    let selectedSession = activeSession;
+
+    function updateBackLink() {
+      document.getElementById("openChatLink").href = `/?session_id=${encodeURIComponent(activeSession)}`;
+    }
+
+    async function loadSessions() {
+      const r = await fetch("/api/history");
+      const d = await r.json();
+      const list = document.getElementById("sessionList");
+      list.innerHTML = "";
+
+      if (!d.sessions.length) {
+        list.innerHTML = '<p class="empty">No saved chats in SQLite yet.</p>';
+        document.getElementById("selectedTitle").textContent = "No chats";
+        document.getElementById("selectedMeta").textContent = "";
+        document.getElementById("memoryBox").innerHTML = '<p class="empty">No short-term memory stored yet.</p>';
+        return;
+      }
+
+      if (!d.sessions.some((s) => s.session_id === selectedSession)) {
+        selectedSession = d.sessions[0].session_id;
+      }
+
+      for (const s of d.sessions) {
+        const btn = document.createElement("button");
+        btn.className = `session-item ${s.session_id === selectedSession ? "active" : ""}`;
+        btn.onclick = () => selectSession(s.session_id);
+
+        const title = document.createElement("div");
+        title.textContent = s.session_id + (s.session_id === activeSession ? " (active)" : "");
+        const meta = document.createElement("div");
+        meta.className = "session-meta";
+        meta.textContent = `${s.message_count} messages`;
+        const prev = document.createElement("div");
+        prev.className = "session-preview";
+        prev.textContent = s.preview || "Empty";
+
+        btn.append(title, meta, prev);
+        list.appendChild(btn);
+      }
+      await loadSessionMessages(selectedSession);
+    }
+
+    async function selectSession(id) {
+      selectedSession = id;
+      await loadSessions();
+    }
+
+    async function loadSessionMessages(id) {
+      document.getElementById("selectedTitle").textContent = id;
+      const r = await fetch(`/api/history/${encodeURIComponent(id)}`);
+      const d = await r.json();
+      document.getElementById("selectedMeta").textContent = `${d.messages.length} remembered messages`;
+
+      const box = document.getElementById("memoryBox");
+      box.innerHTML = "";
+      if (!d.messages.length) {
+        box.innerHTML = '<p class="empty">No messages stored for this chat.</p>';
+        return;
+      }
+      for (const m of d.messages) {
+        const div = document.createElement("div");
+        div.className = `msg ${m.role}`;
+        div.textContent = m.content;
+        const tag = document.createElement("span");
+        tag.textContent = m.role === "human" ? "You" : "Companion";
+        div.appendChild(tag);
+        box.appendChild(div);
+      }
+    }
+
+    function switchToSelected() {
+      activeSession = selectedSession;
+      localStorage.setItem("active_session_id", activeSession);
+      window.location.href = `/?session_id=${encodeURIComponent(activeSession)}`;
+    }
+
+    function startNewChat() {
+      const raw = document.getElementById("newSessionInput").value.trim();
+      const name = raw ? raw.replace(/\s+/g, "_") : `chat_${Date.now()}`;
+      activeSession = name;
+      localStorage.setItem("active_session_id", name);
+      window.location.href = `/?session_id=${encodeURIComponent(name)}`;
+    }
+
+    async function clearSelected() {
+      if (!selectedSession) return;
+      await fetch(`/api/history/${encodeURIComponent(selectedSession)}`, { method: "DELETE" });
+      await loadSessions();
+    }
+
+    updateBackLink();
+    loadSessions();
+  </script>
+</body>
+</html>
